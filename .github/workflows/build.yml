@@ -11,88 +11,71 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Find and extract Android project ZIP
+      - name: Extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          ZIP=$(find . -maxdepth 3 -type f -iname '*.zip' | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "ZIP not found"
+            exit 1
+          fi
+          unzip -oq "$ZIP" -d extracted
+
+      - name: Find project
         id: project
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/mailgen-project"
-          PROJECT_DIR=""
-
-          # Accept either an already-extracted project or a ZIP in the repository.
-          SETTINGS=$(find . -type f \
+          SETTINGS=$(find extracted -type f \
             \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path './.git/*' -not -path './.gradle/*' | head -n 1 || true)
-
-          if [ -n "$SETTINGS" ]; then
-            PROJECT_DIR="$(dirname "$SETTINGS")"
-          else
-            while IFS= read -r ZIP_FILE; do
-              echo "Checking archive: $ZIP_FILE"
-              if unzip -Z1 "$ZIP_FILE" | grep -Eq '(^|/)settings\.gradle(\.kts)?$'; then
-                unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/mailgen-project"
-                SETTINGS=$(find "$RUNNER_TEMP/mailgen-project" -type f \
-                  \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1 || true)
-                if [ -n "$SETTINGS" ]; then
-                  PROJECT_DIR="$(dirname "$SETTINGS")"
-                  break
-                fi
-              fi
-            done < <(find . -maxdepth 3 -type f -iname '*.zip' -not -path './.git/*' | sort)
-          fi
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo '::error::No Android Gradle project found. Upload the MailGen ZIP to the repository root.'
-            find . -maxdepth 4 -type f | sort | head -n 150
+            | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "Gradle project not found"
             exit 1
           fi
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::Android app module not found in $PROJECT_DIR"
+          DIR=$(dirname "$SETTINGS")
+          if [ ! -f "$DIR/app/build.gradle" ] && \
+             [ ! -f "$DIR/app/build.gradle.kts" ]; then
+            echo "App module not found"
             exit 1
           fi
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Using Android project: $PROJECT_DIR"
-
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle 8.9
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        shell: bash
+      - name: Build APK
         run: |
-          set -euo pipefail
-          gradle --no-daemon -p "${{ steps.project.outputs.dir }}" assembleDebug
-
-      - name: Verify APK
-        shell: bash
-        run: |
-          APK="${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -s "$APK" ]; then
-            echo '::error::APK was not generated.'
-            exit 1
-          fi
-          ls -lh "$APK"
+          gradle --no-daemon \
+            -p "${{ steps.project.outputs.dir }}" \
+            assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MailGen-2.2-debug-APK
+          name: MailGen-2.2-APK
           path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
